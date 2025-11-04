@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cluster</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+  <link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
+</head>
+<body class="bg-gray-100 text-gray-900 p-4 flex flex-col min-h-screen">
+  <div class="max-w-3xl mx-auto space-y-4 flex-grow">
+    <h1 class="text-2xl font-bold text-center">Cluster</h1>
+
+    <div class="space-y-2">
+      <input id="fileInput" type="file" multiple accept=".xlsx,.csv,.zip" class="block w-full border p-2 rounded" />
+      <p id="importCount" class="text-sm text-gray-700"></p>
+    </div>
+
+    <div class="space-y-2">
+      <input id="searchInput" type="text" maxlength="15" placeholder="-" class="block w-full border p-2 rounded" />
+      <p id="notFoundMsg" class="text-red-600 text-sm hidden">Código não encontrado.</p>
+      <p id="duplicateMsg" class="text-yellow-600 text-sm hidden">Código duplicado.</p>
+    </div>
+
+    <div class="text-center space-y-1">
+      <p id="lastClusterDisplay" class="text-3xl font-bold text-blue-600">Cluster:</p>
+      <p id="countDisplay" class="font-semibold">Códigos bipados: 0</p>
+    </div>
+
+    <div class="flex justify-between">
+      <button id="exportBtn" class="bg-green-500 text-white px-4 py-2 rounded">Exportar Excel</button>
+      <button id="clearBtn" class="bg-red-500 text-white px-4 py-2 rounded">Apagar</button>
+    </div>
+
+    <ul id="historyList" class="space-y-1"></ul>
+  </div>
+
+  <footer class="text-center text-gray-500 text-sm mt-6">
+     <span class="font-semibold text-gray-700">Victor Kayllan</span>
+  </footer>
+
+  <script>
+    let dataMap = new Map();
+    let history = JSON.parse(localStorage.getItem('history')) || [];
+    let importCount = 0;
+
+    const dbName = 'rastreamentoDB';
+    let db;
+
+    const openDB = () => new Promise((resolve, reject) => {
+      const request = indexedDB.open(dbName, 1);
+      request.onupgradeneeded = e => {
+        db = e.target.result;
+        if (!db.objectStoreNames.contains('shipmentData')) {
+          db.createObjectStore('shipmentData', { keyPath: 'id' });
+        }
+      };
+      request.onsuccess = e => { db = e.target.result; resolve(); };
+      request.onerror = e => reject(e.target.error);
+    });
+
+    const saveDataToDB = async () => {
+      const tx = db.transaction('shipmentData', 'readwrite');
+      const store = tx.objectStore('shipmentData');
+      await store.clear();
+      for (const [id, cluster] of dataMap) store.put({ id, cluster });
+    };
+
+    const clearDB = () => new Promise(resolve => {
+      const tx = db.transaction('shipmentData', 'readwrite');
+      tx.objectStore('shipmentData').clear().onsuccess = resolve;
+    });
+
+    const loadDataFromDB = () => new Promise(resolve => {
+      const tx = db.transaction('shipmentData', 'readonly');
+      const store = tx.objectStore('shipmentData');
+      store.getAll().onsuccess = e => {
+        const result = e.target.result;
+        result.forEach(i => dataMap.set(i.id, i.cluster));
+        importCount = dataMap.size;
+        document.getElementById('importCount').textContent = `Total de códigos: ${importCount}`;
+        resolve();
+      };
+    });
+
+    function updateHistoryDisplay() {
+      const list = document.getElementById('historyList');
+      list.innerHTML = '';
+      history.forEach((item, i) => {
+        const li = document.createElement('li');
+        li.textContent = `${item.shipment} → ${item.cluster}`;
+        li.className = i === 0 ? 'bg-yellow-200 p-2 rounded font-semibold' : 'bg-white p-2 rounded';
+        list.appendChild(li);
+      });
+      document.getElementById('countDisplay').textContent = `Códigos bipados: ${history.length}`;
+    }
+
+    function updateLastClusterDisplay(cluster) {
+      document.getElementById('lastClusterDisplay').textContent = `Cluster: ${cluster}`;
+    }
+
+    async function handleFiles(files) {
+      dataMap.clear();
+      importCount = 0;
+
+      for (const file of files) {
+        if (file.name.endsWith('.zip')) {
+          const zip = await JSZip.loadAsync(file);
+          for (const name of Object.keys(zip.files)) {
+            if (name.endsWith('.xlsx') || name.endsWith('.csv')) {
+              const content = await zip.files[name].async('arraybuffer');
+              processFile(content);
+            }
+          }
+        } else {
+          const buffer = await file.arrayBuffer();
+          processFile(buffer);
+        }
+      }
+      await saveDataToDB();
+    }
+
+    function processFile(buffer) {
+      const workbook = XLSX.read(buffer, { type: 'array' });
+      const sheet = workbook.Sheets[workbook.SheetNames[0]];
+      const json = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+      json.forEach(row => {
+        const id = String(row['Shipment Id'] || '').trim();
+        const cluster = row['Cluster'] ? String(row['Cluster']).trim() : 'em branco';
+        if (id) dataMap.set(id, cluster);
+      });
+      importCount = dataMap.size;
+      document.getElementById('importCount').textContent = `Shipment Id importados: ${importCount}`;
+    }
+
+    document.getElementById('fileInput').addEventListener('change', e => handleFiles(e.target.files));
+
+    document.getElementById('searchInput').addEventListener('input', e => {
+      const value = e.target.value.trim();
+      const msgNotFound = document.getElementById('notFoundMsg');
+      const msgDuplicate = document.getElementById('duplicateMsg');
+      msgNotFound.classList.add('hidden');
+      msgDuplicate.classList.add('hidden');
+
+      if (value.length === 15) {
+        if (!dataMap.has(value)) {
+          msgNotFound.classList.remove('hidden');
+        } else if (history.some(item => item.shipment === value)) {
+          msgDuplicate.classList.remove('hidden');
+        } else {
+          const cluster = dataMap.get(value) || 'em branco';
+          history.unshift({ shipment: value, cluster });
+          updateHistoryDisplay();
+          updateLastClusterDisplay(cluster);
+          localStorage.setItem('history', JSON.stringify(history));
+        }
+        e.target.value = '';
+      }
+    });
+
+    document.getElementById('exportBtn').addEventListener('click', () => {
+      const ws = XLSX.utils.json_to_sheet(history.map(i => ({ 'Shipment Id': i.shipment, 'Cluster': i.cluster })));
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Histórico');
+      const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+      saveAs(new Blob([wbout], { type: 'application/octet-stream' }), 'historico_clusters.xlsx');
+    });
+
+    document.getElementById('clearBtn').addEventListener('click', async () => {
+      if (confirm('Confirmar?')) {
+        history = [];
+        localStorage.removeItem('history');
+        await clearDB();
+        dataMap.clear();
+        importCount = 0;
+        document.getElementById('importCount').textContent = 'Nenhum arquivo.';
+        updateHistoryDisplay();
+        updateLastClusterDisplay('');
+      }
+    });
+
+    openDB().then(loadDataFromDB).then(updateHistoryDisplay);
+  </script>
+</body>
+</html>
